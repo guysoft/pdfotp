@@ -1,5 +1,7 @@
 pdfotp
 *.o
 *.pdf
-!tests/*.pdf
+!examples/*.pdf
+__pycache__/
+*.pyc
 .DS_Store

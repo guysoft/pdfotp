@@ -62,6 +62,19 @@ else
     echo "skip qpdf-based tests (qpdf not installed)"
 fi
 
+# The sample shipped in examples/ (AES-128, /P -2620, 6-digit code).
+if [ -f examples/sample-letter.pdf ]; then
+    check "shipped example, 6 digits" 996666 examples/sample-letter.pdf -m 6 -M 6
+    check "shipped example, --check"  996666 examples/sample-letter.pdf --check 996666
+    "$BIN" -q --check 000000 examples/sample-letter.pdf >/dev/null 2>&1
+    if [ $? -eq 1 ]; then
+        echo "ok   shipped example rejects a wrong code"
+    else
+        echo "FAIL shipped example rejects a wrong code"
+        fails=$((fails + 1))
+    fi
+fi
+
 if [ "$fails" -eq 0 ]; then
     echo "all tests passed"
     exit 0

@@ -13,6 +13,9 @@
  *
  * Requires OpenSSL (MD5, SHA, AES). Use only on documents you own or are
  * otherwise authorised to open.
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 Guy Sheffer
  */
 #define _GNU_SOURCE
 #include <errno.h>
