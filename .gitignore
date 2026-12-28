@@ -1,0 +1,5 @@
+pdfotp
+*.o
+*.pdf
+!tests/*.pdf
+.DS_Store
