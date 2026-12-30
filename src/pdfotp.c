@@ -17,7 +17,10 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 Guy Sheffer
  */
+#if !defined(_WIN32)
 #define _GNU_SOURCE
+#endif
+
 #include <errno.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -26,7 +29,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <windows.h>
+#else
 #include <unistd.h>
+#endif
 
 #include <openssl/aes.h>
 #include <openssl/md5.h>
@@ -65,6 +75,63 @@ static double g_t0 = 0;
 static volatile int g_progress_on = 0;
 
 /* ------------------------------------------------------------------ utils */
+
+/* Portable bits: memmem, monotonic clock, CPU count, TTY detection and a
+ * millisecond sleep. GNU/Linux gets the system versions; everything else uses
+ * the fallbacks below. */
+static const void *pdf_memmem(const void *hay, size_t hlen, const void *needle,
+                              size_t nlen) {
+    if (nlen == 0) return hay;
+    if (nlen > hlen) return NULL;
+    const unsigned char *h = hay, *n = needle;
+    for (size_t i = 0; i + nlen <= hlen; i++) {
+        if (h[i] == n[0] && memcmp(h + i, n, nlen) == 0) return h + i;
+    }
+    return NULL;
+}
+
+static double now_sec(void) {
+#ifdef _WIN32
+    LARGE_INTEGER freq, count;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&count);
+    return (double)count.QuadPart / (double)freq.QuadPart;
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+#endif
+}
+
+static void sleep_ms(long ms) {
+#ifdef _WIN32
+    Sleep((DWORD)ms);
+#else
+    struct timespec ts;
+    ts.tv_sec = ms / 1000;
+    ts.tv_nsec = (ms % 1000) * 1000000L;
+    nanosleep(&ts, NULL);
+#endif
+}
+
+static int cpu_count(void) {
+#ifdef _WIN32
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    return (int)si.dwNumberOfProcessors;
+#else
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    return n > 0 ? (int)n : 1;
+#endif
+}
+
+static int stderr_is_tty(void) {
+#ifdef _WIN32
+    return _isatty(_fileno(stderr));
+#else
+    return isatty(2);
+#endif
+}
 
 static void die(const char *fmt, ...) {
     va_list ap;
@@ -126,7 +193,7 @@ static const unsigned char *find_mem(const unsigned char *hay, size_t hlen,
                                      const char *needle) {
     size_t nlen = strlen(needle);
     if (nlen > hlen) return NULL;
-    return memmem(hay, hlen, needle, nlen);
+    return pdf_memmem(hay, hlen, needle, nlen);
 }
 
 /* Parse a PDF string object (hex or literal) starting at *pp. */
@@ -568,17 +635,10 @@ static void *scan_worker(void *arg) {
     return NULL;
 }
 
-static double now_sec(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
-}
-
 static void *progress_worker(void *arg) {
     (void)arg;
     while (g_progress_on && !g_found) {
-        struct timespec ts = {0, 500 * 1000 * 1000};
-        nanosleep(&ts, NULL);
+        sleep_ms(500);
         unsigned long long d = g_done;
         double el = now_sec() - g_t0;
         double rate = el > 0 ? (double)d / el : 0;
@@ -606,10 +666,7 @@ static int brute_force(const enc_t *e, int minlen, int maxlen) {
     g_t0 = now_sec();
 
     int nthreads = g_threads;
-    if (nthreads <= 0) {
-        long n = sysconf(_SC_NPROCESSORS_ONLN);
-        nthreads = n > 0 ? (int)n : 1;
-    }
+    if (nthreads <= 0) nthreads = cpu_count();
     if (nthreads > 256) nthreads = 256;
 
     if (g_verbose) {
@@ -621,7 +678,7 @@ static int brute_force(const enc_t *e, int minlen, int maxlen) {
     }
 
     pthread_t monitor;
-    g_progress_on = g_verbose && isatty(2);
+    g_progress_on = g_verbose && stderr_is_tty();
     if (g_progress_on) pthread_create(&monitor, NULL, progress_worker, NULL);
 
     for (int len = minlen; len <= maxlen && !g_found; len++) {
@@ -652,7 +709,7 @@ static int brute_force(const enc_t *e, int minlen, int maxlen) {
     }
 
     g_progress_on = 0;
-    if (g_verbose && isatty(2)) {
+    if (g_verbose && stderr_is_tty()) {
         pthread_join(monitor, NULL);
         fprintf(stderr, "\n");
     }
@@ -710,6 +767,11 @@ static void usage(FILE *out) {
 int main(int argc, char **argv) {
     const char *path = NULL, *wlist = NULL, *single = NULL;
     int minlen = 1, maxlen = 8;
+
+#ifdef _WIN32
+    /* "-" means raw PDF bytes on stdin, not text-mode translation. */
+    _setmode(_fileno(stdin), _O_BINARY);
+#endif
 
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];

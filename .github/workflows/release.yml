@@ -1,0 +1,170 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest,   platform: linux-x86_64 }
+          - { os: ubuntu-24.04-arm, platform: linux-arm64 }
+          - { os: macos-14,        platform: macos-arm64 }
+          - { os: macos-15-intel,  platform: macos-x86_64 }
+          - { os: windows-latest,  platform: windows-x86_64 }
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # A static OpenSSL keeps the binaries dependency-free: every distro ships
+      # a different libcrypto, and Homebrew's is not present on a fresh Mac.
+      - name: Build static OpenSSL (unix)
+        if: runner.os != 'Windows'
+        run: |
+          set -euo pipefail
+          V=3.5.4
+          curl -fsSL -o ossl.tar.gz \
+            "https://github.com/openssl/openssl/releases/download/openssl-$V/openssl-$V.tar.gz"
+          tar xf ossl.tar.gz
+          cd "openssl-$V"
+          ./Configure --prefix="$PWD/../ossl" no-shared no-tests no-apps no-docs no-dso
+          n=$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu)
+          make -j"$n" build_libs
+          make install_sw
+
+      - name: Build (unix)
+        if: runner.os != 'Windows'
+        run: |
+          set -euo pipefail
+          cc -O3 -Wall -Wextra -Wno-deprecated-declarations \
+             -o "pdfotp-${{ matrix.platform }}" src/pdfotp.c \
+             -I ossl/include ossl/lib/libcrypto.a -lpthread
+
+      - name: Build (windows)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-openssl
+
+      - name: Compile (windows)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          cc -O3 -Wall -Wextra -Wno-deprecated-declarations -static \
+             -o "pdfotp-${{ matrix.platform }}.exe" src/pdfotp.c -lcrypto -lpthread
+
+      - name: Smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="pdfotp-${{ matrix.platform }}"
+          [ "${RUNNER_OS}" = "Windows" ] && bin="$bin.exe"
+          ./"$bin" --version
+          ./"$bin" -q --check 996666 examples/sample-letter.pdf
+          ./"$bin" -q -m 1 -M 4 examples/sample-letter.pdf >/dev/null 2>&1 && \
+            { echo "unexpected: 4-digit search matched"; exit 1; } || true
+          ./"$bin" -q -m 6 -M 6 examples/sample-letter.pdf
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pdfotp-${{ matrix.platform }}
+          path: |
+            pdfotp-${{ matrix.platform }}
+            pdfotp-${{ matrix.platform }}.exe
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Name the assets after the version
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then version="dev"; fi
+          cd dist
+          for f in pdfotp-*; do
+            case "$f" in
+              *.exe) mv "$f" "pdfotp-${version}-${f#pdfotp-}" ;;
+              *)     mv "$f" "pdfotp-${version}-${f#pdfotp-}" ;;
+            esac
+          done
+          ls -l
+          sha256sum pdfotp-* > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Release notes
+        run: |
+          cat > NOTES.md <<'EOF'
+          Recover the short password — usually the 6-digit code "sent by SMS" that
+          never arrived — of a PDF you are allowed to open.
+
+          The password of a PDF is checked locally by the reader: no server, no
+          attempt counter, no rate limit. This walks the numberspace.
+
+          ### Downloads
+
+          | platform | file |
+          |---|---|
+          | Linux x86_64 | `pdfotp-VERSION-linux-x86_64` |
+          | Linux arm64 | `pdfotp-VERSION-linux-arm64` |
+          | macOS arm64 (Apple silicon) | `pdfotp-VERSION-macos-arm64` |
+          | macOS x86_64 (Intel) | `pdfotp-VERSION-macos-x86_64` |
+          | Windows x86_64 | `pdfotp-VERSION-windows-x86_64.exe` |
+
+          Each binary is statically linked against OpenSSL — no runtime dependencies.
+          Checksums: `SHA256SUMS`.
+
+          ```bash
+          chmod +x pdfotp-VERSION-linux-x86_64
+          ./pdfotp-VERSION-linux-x86_64 statement.pdf
+          ```
+
+          Supports `/Filter /Standard` revisions 2-6: RC4 40/128-bit, AES-128 and
+          AES-256 (including ISO 32000-2 Algorithm 2.B).
+
+          The bundle includes `examples/sample-letter.pdf` — a synthetic letter with
+          the same encryption settings and a 6-digit code — so you can try it.
+
+          Use it on documents you own or are authorised to open.
+          EOF
+
+      - name: Create release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          sed -i "s/VERSION/${VERSION#v}/g" NOTES.md
+          title="Release ${VERSION}"
+          if [ "${VERSION}" = "v1.0.0" ]; then title="Initial release"; fi
+          gh release create "${VERSION}" dist/* \
+            --title "$title" \
+            --notes-file NOTES.md
+
+      - name: Dry run summary
+        if: github.ref_type != 'tag'
+        run: |
+          echo "Not a tag — build only. Assets that would be attached:"
+          ls -lh dist
