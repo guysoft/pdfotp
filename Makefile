@@ -7,7 +7,7 @@ PREFIX  ?= /usr/local
 all: pdfotp
 
 pdfotp: src/pdfotp.c
-	$(CC) $(CFLAGS) -o $@ $< $(LDLIBS)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $< $(LDLIBS)
 
 install: pdfotp
 	install -d $(DESTDIR)$(PREFIX)/bin
