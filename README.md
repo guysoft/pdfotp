@@ -35,6 +35,12 @@ pdfotp letter-from-my-bank.pdf          # digits, 1-8 characters
 
 ## Install
 
+Prebuilt binaries are attached to every [release](../../releases): Linux
+(x86_64, arm64), macOS (Apple silicon, Intel) and Windows x86_64. They are
+statically linked, so there is nothing to install.
+
+Or build it yourself:
+
 ```bash
 make
 sudo make install        # optional

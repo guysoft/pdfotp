@@ -18,7 +18,7 @@ jobs:
         include:
           - { os: ubuntu-latest,   platform: linux-x86_64 }
           - { os: ubuntu-24.04-arm, platform: linux-arm64 }
-          - { os: macos-14,        platform: macos-arm64 }
+          - { os: macos-latest,    platform: macos-arm64 }
           - { os: macos-15-intel,  platform: macos-x86_64 }
           - { os: windows-latest,  platform: windows-x86_64 }
 
@@ -36,10 +36,22 @@ jobs:
             "https://github.com/openssl/openssl/releases/download/openssl-$V/openssl-$V.tar.gz"
           tar xf ossl.tar.gz
           cd "openssl-$V"
-          ./Configure --prefix="$PWD/../ossl" no-shared no-tests no-apps no-docs no-dso
+          ./Configure --prefix="$PWD/../ossl" --libdir=lib \
+            no-shared no-tests no-apps no-docs no-dso
           n=$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu)
           make -j"$n" build_libs
           make install_sw
+
+      - name: Check architecture
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          arch=$(uname -m)
+          want="${{ matrix.platform }}"
+          case "$want" in
+            *arm64)   [ "$arch" = "arm64" ]   || { echo "runner is $arch"; exit 1; } ;;
+            *x86_64)  [ "$arch" = "x86_64" ]  || { echo "runner is $arch"; exit 1; } ;;
+          esac
 
       - name: Build (unix)
         if: runner.os != 'Windows'
@@ -64,7 +76,8 @@ jobs:
         shell: msys2 {0}
         run: |
           cc -O3 -Wall -Wextra -Wno-deprecated-declarations -static \
-             -o "pdfotp-${{ matrix.platform }}.exe" src/pdfotp.c -lcrypto -lpthread
+             -o "pdfotp-${{ matrix.platform }}.exe" src/pdfotp.c \
+             -lcrypto -lpthread -lws2_32 -lcrypt32 -lbcrypt -ladvapi32 -luserenv
 
       - name: Smoke test
         shell: bash
